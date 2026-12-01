@@ -1599,3 +1599,16 @@ Use this file as a concise handoff record, not as a transcript. Append an entry 
   - `dotnet build`: Succeeded (0 errors, 2 expected NuGet audit warnings).
   - `dotnet test`: 359/359 unit tests passed, 33/33 architecture tests passed.
 
+
+## 2026-12-01 - SSE streaming consultation (AI service -> BE -> FE)
+
+- **Completed:**
+  - Added `AiStreamEvent` record (`src/Tillegal.Application/Common/Models/AiStreamEvent.cs`) and `IAiServiceClient.ConsultLegalStreamAsync` (`src/Tillegal.Application/Common/Interfaces/IAiServiceClient.cs`).
+  - Added reusable SSE parser `SseStreamParser` (`src/Tillegal.Application/Common/Streaming/SseStreamParser.cs`): handles CRLF, multi-line `data:` joined with `\n`, missing trailing blank line, comment/unknown fields ignored, non-JSON payload -> null data.
+  - Implemented `AiServiceClient.ConsultLegalStreamAsync` (`src/Tillegal.Infrastructure/ExternalServices/Ai/AiServiceClient.cs`): POST `{BaseUrl}/consultation/stream` with snake_case `ConsultationPayload`, `HttpCompletionOption.ResponseHeadersRead`, `X-AI-Service-Token` via `ConfigureServiceAuth`, non-2xx -> `HttpRequestException`, line-by-line parse via `SseStreamParser`.
+  - New feature `src/Tillegal.Application/Features/Messages/Commands/StreamMessage/`: `StreamMessageCommand` (`IRequest<IAsyncEnumerable<StreamMessageEvent>>`), `StreamMessageCommandValidator`, `StreamMessageEvent`, `StreamMessageCommandHandler`. Reuses CreateMessage business logic (admin forbidden, ownership, lawyer -> multi_agent, last-10 history). Validation runs eagerly (ProblemDetails before stream). Streaming via custom `IAsyncEnumerator` (true pass-through): user message created in memory, persisted together with assistant message (content from `done` data, citations from `citations` event, ParentMessageId = userMessage.Id) on `done`, single `SaveChangesAsync`, final `done` enriched with `assistantMessageId`/`conversationId`. AI `error` event or exception before persisting -> error event (`consultation-error-v1`) and nothing persisted.
+  - `ConversationsController` (`src/Tillegal.Api/Controllers/ConversationsController.cs`): `POST api/Conversations/{conversationId:guid}/messages/stream`, `[Authorize]`, reuses `CreateMessageApiRequest`, returns `text/event-stream` with buffering disabled, per-event flush, `RequestAborted` honored.
+  - Tests: `tests/Tillegal.Application.UnitTests/Common/SseStreamParserTests.cs` (parser), `tests/Tillegal.Application.UnitTests/Features/Messages/StreamMessageCommandHandlerTests.cs` (persist-on-done + enriched final event, multi_agent mode, error-before-done persists nothing, exception -> error event). Extended `FakeAiServiceClient` in `tests/Tillegal.ArchitectureTests/AiServiceClientTests.cs` for the new interface member.
+- **Changed paths:** as listed above.
+- **Checks run:** `dotnet build tillegal-be.slnx` succeeded (0 warnings/errors); `dotnet test tillegal-be.slnx` passed 373/373 unit + 34/34 architecture tests.
+- **Remaining/next:** none known; FE wiring of the SSE endpoint out of scope for this task.

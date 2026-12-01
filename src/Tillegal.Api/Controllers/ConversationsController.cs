@@ -22,6 +22,7 @@ using Tillegal.Application.Features.Conversations.Commands.UpdateConversation;
 using Tillegal.Application.Features.Conversations.Queries.GetConversationById;
 using Tillegal.Application.Features.Conversations.Queries.GetConversations;
 using Tillegal.Application.Features.Messages.Commands.CreateMessage;
+using Tillegal.Application.Features.Messages.Commands.StreamMessage;
 using Tillegal.Application.Features.Messages.Commands.UpdateMessage;
 using Tillegal.Application.Features.Messages.Queries.GetConversationMessages;
 using Tillegal.Application.Features.Messages.Queries.GetMessageById;
@@ -133,6 +134,59 @@ public sealed class ConversationsController(ISender mediator, IMapper mapper)
             nameof(GetMessageById),
             new { conversationId, messageId = response.Id },
             response);
+    }
+
+    [HttpPost("{conversationId:guid}/messages/stream")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> StreamMessage(
+        [FromRoute] Guid conversationId,
+        [FromBody] CreateMessageApiRequest request,
+        CancellationToken cancellationToken)
+    {
+        var role = string.IsNullOrWhiteSpace(request.Role) ? "user" : request.Role;
+        var command = new StreamMessageCommand(
+            conversationId,
+            role,
+            request.Content,
+            request.ParentMessageId,
+            request.Citations);
+
+        // Validation, authorization and ownership checks run eagerly here so that
+        // failures surface as normal ProblemDetails responses before the SSE stream starts.
+        var events = await Mediator.Send(command, cancellationToken);
+
+        HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()
+            ?.DisableBuffering();
+
+        Response.StatusCode = StatusCodes.Status200OK;
+        Response.ContentType = "text/event-stream";
+
+        try
+        {
+            await foreach (var sseEvent in events.WithCancellation(cancellationToken))
+            {
+                var payload = sseEvent.Data?.RootElement.GetRawText() ?? "null";
+                await Response.WriteAsync(
+                    $"event: {sseEvent.EventType}\ndata: {payload}\n\n",
+                    System.Text.Encoding.UTF8,
+                    cancellationToken);
+                await Response.Body.FlushAsync(cancellationToken);
+
+                sseEvent.Data?.Dispose();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Client disconnected or request aborted; rethrow so the middleware
+            // treats the connection as aborted rather than completing the response.
+            throw;
+        }
+
+        return new EmptyResult();
     }
 
     [HttpGet("{conversationId:guid}/messages")]
