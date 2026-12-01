@@ -1,4 +1,5 @@
 using System.Text.Json;
+using MediatR;
 using Tillegal.Application.Common.Exceptions;
 using Tillegal.Application.Common.Interfaces;
 using Tillegal.Application.Common.Models;
@@ -11,7 +12,9 @@ public sealed class StreamMessageCommandHandler(
     IConversationService conversationService,
     IConversationMessageService messageService,
     IAiServiceClient aiServiceClient,
-    IUnitOfWork unitOfWork)
+    IUnitOfWork unitOfWork) : IRequestHandler<
+        StreamMessageCommand,
+        IAsyncEnumerable<StreamMessageEvent>>
 {
     public async Task<IAsyncEnumerable<StreamMessageEvent>> Handle(
         StreamMessageCommand request,
