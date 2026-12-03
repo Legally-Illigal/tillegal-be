@@ -19,8 +19,7 @@ public class StreamMessageDiRegistrationTests
             StreamMessageCommand,
             IAsyncEnumerable<StreamMessageEvent>>);
 
-        var descriptor = Assert.Single(
-            services.Where(d => d.ServiceType == handlerServiceType));
+        var descriptor = Assert.Single(services, d => d.ServiceType == handlerServiceType);
 
         Assert.Equal(typeof(StreamMessageCommandHandler), descriptor.ImplementationType);
     }
