@@ -8,6 +8,11 @@ public sealed class AiServiceOptions
 
     public string ConsultationEndpoint { get; set; } = "/consultation";
 
+    public string ServiceToken { get; set; } = string.Empty;
+
+    /// <summary>HTTP timeout for AI Service calls; must exceed the AI workflow deadline (default 120s).</summary>
+    public int TimeoutSeconds { get; set; } = 180;
+
     public string DefaultWorkflowMode { get; set; } = "single_agent";
 
     public string LawyerWorkflowMode { get; set; } = "multi_agent";

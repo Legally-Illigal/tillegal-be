@@ -1599,3 +1599,27 @@ Use this file as a concise handoff record, not as a transcript. Append an entry 
   - `dotnet build`: Succeeded (0 errors, 2 expected NuGet audit warnings).
   - `dotnet test`: 359/359 unit tests passed, 33/33 architecture tests passed.
 
+
+## 2026-12-01 - SSE streaming consultation (AI service -> BE -> FE)
+
+- **Completed:**
+  - Added `AiStreamEvent` record (`src/Tillegal.Application/Common/Models/AiStreamEvent.cs`) and `IAiServiceClient.ConsultLegalStreamAsync` (`src/Tillegal.Application/Common/Interfaces/IAiServiceClient.cs`).
+  - Added reusable SSE parser `SseStreamParser` (`src/Tillegal.Application/Common/Streaming/SseStreamParser.cs`): handles CRLF, multi-line `data:` joined with `\n`, missing trailing blank line, comment/unknown fields ignored, non-JSON payload -> null data.
+  - Implemented `AiServiceClient.ConsultLegalStreamAsync` (`src/Tillegal.Infrastructure/ExternalServices/Ai/AiServiceClient.cs`): POST `{BaseUrl}/consultation/stream` with snake_case `ConsultationPayload`, `HttpCompletionOption.ResponseHeadersRead`, `X-AI-Service-Token` via `ConfigureServiceAuth`, non-2xx -> `HttpRequestException`, line-by-line parse via `SseStreamParser`.
+  - New feature `src/Tillegal.Application/Features/Messages/Commands/StreamMessage/`: `StreamMessageCommand` (`IRequest<IAsyncEnumerable<StreamMessageEvent>>`), `StreamMessageCommandValidator`, `StreamMessageEvent`, `StreamMessageCommandHandler`. Reuses CreateMessage business logic (admin forbidden, ownership, lawyer -> multi_agent, last-10 history). Validation runs eagerly (ProblemDetails before stream). Streaming via custom `IAsyncEnumerator` (true pass-through): user message created in memory, persisted together with assistant message (content from `done` data, citations from `citations` event, ParentMessageId = userMessage.Id) on `done`, single `SaveChangesAsync`, final `done` enriched with `assistantMessageId`/`conversationId`. AI `error` event or exception before persisting -> error event (`consultation-error-v1`) and nothing persisted.
+  - `ConversationsController` (`src/Tillegal.Api/Controllers/ConversationsController.cs`): `POST api/Conversations/{conversationId:guid}/messages/stream`, `[Authorize]`, reuses `CreateMessageApiRequest`, returns `text/event-stream` with buffering disabled, per-event flush, `RequestAborted` honored.
+  - Tests: `tests/Tillegal.Application.UnitTests/Common/SseStreamParserTests.cs` (parser), `tests/Tillegal.Application.UnitTests/Features/Messages/StreamMessageCommandHandlerTests.cs` (persist-on-done + enriched final event, multi_agent mode, error-before-done persists nothing, exception -> error event). Extended `FakeAiServiceClient` in `tests/Tillegal.ArchitectureTests/AiServiceClientTests.cs` for the new interface member.
+- **Changed paths:** as listed above.
+- **Checks run:** `dotnet build tillegal-be.slnx` succeeded (0 warnings/errors); `dotnet test tillegal-be.slnx` passed 373/373 unit + 34/34 architecture tests.
+- **Remaining/next:** none known; FE wiring of the SSE endpoint out of scope for this task.
+
+## 2026-12-01 - Stream endpoint DI failure triage + AiService timeout config
+
+- **Completed:**
+  - Diagnosed runtime No service for type IRequestHandler<StreamMessageCommand, IAsyncEnumerable<StreamMessageEvent>>: MediatR registration is present in code (verified by new test); root cause was a stale Tillegal.Application.dll in AppHost output after an earlier build failed with MSB3027 (file locked by a running AppHost). Fixed by clean rebuild (dotnet build --no-incremental) and full restart of AppHost processes.
+  - Added regression test 	ests/Tillegal.Application.UnitTests/Features/Messages/StreamMessageDiRegistrationTests.cs asserting the stream handler is registered by AddApplication().
+  - Added AiServiceOptions.TimeoutSeconds (default 180) consumed by AiServiceClient ctor (_httpClient.Timeout), config keys AiService:TimeoutSeconds in ppsettings.Development.json / ppsettings.Example.json; AI workflow deadline is 120s so the default 100s HttpClient timeout would abort consultations.
+  - Also fixed pre-existing Designer.cs navigation ordering in migration 20261104161031_ChangeAiEvaluationToConversation (Attachments/Messages navigations declared before their relationships) that crashed MigrateAsync at startup.
+- **Changed paths:** as listed above plus AiServiceClient.cs, AiServiceOptions.cs.
+- **Checks run:** dotnet build tillegal-be.slnx --no-incremental 0 errors; dotnet test tillegal-be.slnx 374/374 unit + 34/34 architecture; AppHost started healthy on :5063.
+- **Remaining/next:** end-to-end SSE verification from FE with a real question.

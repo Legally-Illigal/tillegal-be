@@ -1,37 +1,66 @@
 using System.Net.Http.Json;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Tillegal.Application.Common.Interfaces;
 using Tillegal.Application.Common.Models;
+using Tillegal.Application.Common.Streaming;
 using Tillegal.Infrastructure.Options;
 
 namespace Tillegal.Infrastructure.ExternalServices.Ai;
 
-public sealed class AiServiceClient(
-    HttpClient httpClient,
-    IOptions<AiServiceOptions> options,
-    ILogger<AiServiceClient> logger) : IAiServiceClient
+public sealed class AiServiceClient : IAiServiceClient
 {
-    private readonly AiServiceOptions _options = options.Value;
+    private readonly HttpClient _httpClient;
+    private readonly ILogger<AiServiceClient> _logger;
+    private readonly AiServiceOptions _options;
+
+    public AiServiceClient(HttpClient httpClient, IOptions<AiServiceOptions> options, ILogger<AiServiceClient> logger)
+    {
+        _httpClient = httpClient;
+        _options = options.Value;
+        _logger = logger;
+        // The AI workflow deadline is up to ~120s; the default HttpClient timeout (100s)
+        // would abort the consultation before the AI Service finishes.
+        _httpClient.Timeout = TimeSpan.FromSeconds(Math.Max(30, _options.TimeoutSeconds));
+    }
+
+    private string BuildRequestUrl(string endpoint)
+    {
+        var baseUrl = string.IsNullOrWhiteSpace(_options.BaseUrl)
+            ? "http://127.0.0.1:8000"
+            : _options.BaseUrl.TrimEnd('/');
+        return $"{baseUrl}{endpoint}";
+    }
+
+    private void ConfigureServiceAuth(HttpRequestMessage request)
+    {
+        if (!string.IsNullOrWhiteSpace(_options.ServiceToken))
+        {
+            request.Headers.Add("X-AI-Service-Token", _options.ServiceToken);
+        }
+    }
 
     public async Task<string?> TriggerCrawlAsync(DateOnly crawlDate, CancellationToken cancellationToken = default)
     {
         var formattedDate = crawlDate.ToString("yyyy-MM-dd");
-        var baseUrl = string.IsNullOrWhiteSpace(_options.BaseUrl)
-            ? "http://127.0.0.1:8000"
-            : _options.BaseUrl.TrimEnd('/');
-        var requestUrl = $"{baseUrl}/ingestion/vbpl/crawl";
+        var requestUrl = BuildRequestUrl("/ingestion/vbpl/crawl");
 
-        logger.LogInformation("Dispatching crawl request to AI Service at {RequestUrl} for date {CrawlDate}", requestUrl, formattedDate);
+        _logger.LogInformation("Dispatching crawl request to AI Service at {RequestUrl} for date {CrawlDate}", requestUrl, formattedDate);
 
         var payload = new CrawlPayload(formattedDate);
-        using var response = await httpClient.PostAsJsonAsync(requestUrl, payload, cancellationToken);
+        using var request = new HttpRequestMessage(HttpMethod.Post, requestUrl)
+        {
+            Content = JsonContent.Create(payload)
+        };
+        ConfigureServiceAuth(request);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
 
         var result = await response.Content.ReadFromJsonAsync<CrawlResponse>(cancellationToken: cancellationToken);
-        logger.LogInformation("AI Service crawl responded with job ID {JobId} for date {CrawlDate}", result?.Id, formattedDate);
+        _logger.LogInformation("AI Service crawl responded with job ID {JobId} for date {CrawlDate}", result?.Id, formattedDate);
 
         return result?.Id;
     }
@@ -42,43 +71,78 @@ public sealed class AiServiceClient(
         IReadOnlyList<ConversationHistoryItem>? history = null,
         CancellationToken cancellationToken = default)
     {
-        var baseUrl = string.IsNullOrWhiteSpace(_options.BaseUrl)
-            ? "http://127.0.0.1:8000"
-            : _options.BaseUrl.TrimEnd('/');
-        var endpoint = string.IsNullOrWhiteSpace(_options.ConsultationEndpoint)
-            ? "/consultation"
-            : (_options.ConsultationEndpoint.StartsWith('/') ? _options.ConsultationEndpoint : "/" + _options.ConsultationEndpoint);
-        var requestUrl = $"{baseUrl}{endpoint}";
+        var requestUrl = BuildRequestUrl(
+            string.IsNullOrWhiteSpace(_options.ConsultationEndpoint)
+                ? "/consultation"
+                : (_options.ConsultationEndpoint.StartsWith('/') ? _options.ConsultationEndpoint : "/" + _options.ConsultationEndpoint));
 
-        logger.LogInformation("Dispatching legal consultation request to AI Service at {RequestUrl} with workflow mode {WorkflowMode}", requestUrl, workflowMode);
+        _logger.LogInformation("Dispatching legal consultation request to AI Service at {RequestUrl} with workflow mode {WorkflowMode}", requestUrl, workflowMode);
 
         var payload = new ConsultationPayload(
             Prompt: prompt,
             WorkflowMode: workflowMode,
             History: history?.Select(h => new HistoryItemPayload(h.Role, h.Content)).ToList());
 
-        try
+        using var request = new HttpRequestMessage(HttpMethod.Post, requestUrl)
         {
-            using var response = await httpClient.PostAsJsonAsync(requestUrl, payload, cancellationToken);
-            response.EnsureSuccessStatusCode();
+            Content = JsonContent.Create(payload)
+        };
+        ConfigureServiceAuth(request);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        response.EnsureSuccessStatusCode();
 
-            var result = await response.Content.ReadFromJsonAsync<ConsultationResponse>(cancellationToken: cancellationToken);
-            logger.LogInformation("AI Service consultation responded successfully with workflow mode {WorkflowMode}", workflowMode);
+        var result = await response.Content.ReadFromJsonAsync<ConsultationResponse>(cancellationToken: cancellationToken);
+        _logger.LogInformation("AI Service consultation responded successfully with workflow mode {WorkflowMode}", workflowMode);
 
-            return new AiConsultationResult(
-                Content: result?.Content ?? string.Empty,
-                Citations: result?.Citations);
+        return new AiConsultationResult(
+            Content: result?.Content ?? string.Empty,
+            Citations: result?.Citations);
+    }
+
+    public async IAsyncEnumerable<AiStreamEvent> ConsultLegalStreamAsync(
+        string prompt,
+        string workflowMode,
+        IReadOnlyList<ConversationHistoryItem>? history = null,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        var requestUrl = BuildRequestUrl("/consultation/stream");
+
+        _logger.LogInformation(
+            "Dispatching streaming legal consultation request to AI Service at {RequestUrl} with workflow mode {WorkflowMode}",
+            requestUrl,
+            workflowMode);
+
+        var payload = new ConsultationPayload(
+            Prompt: prompt,
+            WorkflowMode: workflowMode,
+            History: history?.Select(h => new HistoryItemPayload(h.Role, h.Content)).ToList());
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, requestUrl)
+        {
+            Content = JsonContent.Create(payload)
+        };
+        ConfigureServiceAuth(request);
+
+        using var response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            _logger.LogWarning(
+                "AI Service streaming consultation failed with status code {StatusCode}",
+                (int)response.StatusCode);
+            throw new HttpRequestException(
+                $"AI Service streaming consultation failed with status code {(int)response.StatusCode}.");
         }
-        catch (HttpRequestException ex)
-        {
-            logger.LogWarning(ex, "Failed to connect to AI Service at {RequestUrl}. Returning mock fallback response.", requestUrl);
-            var modeNotice = string.Equals(workflowMode, "multi_agent", StringComparison.OrdinalIgnoreCase)
-                ? "[Đa Agent - Chuyên sâu] Hệ thống đã tổng hợp ý kiến từ nhiều chuyên gia pháp lý."
-                : "[Đơn Agent - Tiêu chuẩn] Hệ thống đang phân tích câu hỏi của bạn.";
 
-            return new AiConsultationResult(
-                Content: $"{modeNotice} Câu hỏi: \"{prompt}\" đã được ghi nhận.",
-                Citations: null);
+        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var reader = new StreamReader(stream);
+
+        await foreach (var sseEvent in SseStreamParser.ParseAsync(reader, cancellationToken))
+        {
+            yield return sseEvent;
         }
     }
 

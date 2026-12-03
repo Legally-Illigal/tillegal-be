@@ -40,9 +40,18 @@ public static class DependencyInjection
 
         var timeZoneId = configuration["BackgroundJobs:TimeZone"] ?? "Asia/Ho_Chi_Minh";
         var timeZone = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+        var dailyCrawlEnabled = bool.TryParse(configuration["BackgroundJobs:DailyCrawlEnabled"], out var enabled)
+            ? enabled
+            : true;
         services.AddQuartz(quartz =>
         {
             var jobKey = new JobKey("daily-update");
+            if (!dailyCrawlEnabled)
+            {
+                // Crawl scheduling is disabled by configuration; register nothing so the
+                // AI Service never receives automatic crawl dispatches.
+                return;
+            }
             quartz.AddJob<DailyUpdateJob>(options => options.WithIdentity(jobKey));
             quartz.AddTrigger(options => options
                 .ForJob(jobKey)

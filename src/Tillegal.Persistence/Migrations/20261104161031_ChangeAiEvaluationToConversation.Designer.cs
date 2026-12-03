@@ -427,12 +427,6 @@ namespace Tillegal.Persistence.Migrations
                         .IsRequired()
                         .HasConstraintName("FK_Conversations_Users_UserId");
 
-                    b.Navigation("AiEvaluationLogs");
-
-                    b.Navigation("Attachments");
-
-                    b.Navigation("Messages");
-
                     b.Navigation("User");
                 });
 
@@ -497,6 +491,15 @@ namespace Tillegal.Persistence.Migrations
                     b.Navigation("TargetAuditLogs");
 
                     b.Navigation("UserAttachments");
+                });
+
+            modelBuilder.Entity("Tillegal.Persistence.DataModels.ConversationDataModel", b =>
+                {
+                    b.Navigation("AiEvaluationLogs");
+
+                    b.Navigation("Attachments");
+
+                    b.Navigation("Messages");
                 });
 #pragma warning restore 612, 618
         }

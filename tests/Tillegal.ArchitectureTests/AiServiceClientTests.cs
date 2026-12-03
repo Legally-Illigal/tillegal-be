@@ -119,7 +119,7 @@ public sealed class AiServiceClientTests
     }
 
     [Fact]
-    public async Task ConsultLegalAsync_WhenApiReturnsError_ShouldReturnFallbackResult()
+    public async Task ConsultLegalAsync_WhenApiReturnsError_ShouldThrowHttpRequestException()
     {
         // Arrange
         var handler = new TestHttpMessageHandler
@@ -133,13 +133,40 @@ public sealed class AiServiceClientTests
         });
         var service = new AiServiceClient(httpClient, options, NullLogger<AiServiceClient>.Instance);
 
+        // Act & Assert
+        var act = async () => await service.ConsultLegalAsync("Quy định hợp đồng?", "single_agent");
+        await act.Should().ThrowAsync<HttpRequestException>();
+    }
+
+    [Fact]
+    public async Task ConsultLegalAsync_WhenServiceTokenConfigured_ShouldSendServiceTokenHeader()
+    {
+        // Arrange
+        var handler = new TestHttpMessageHandler
+        {
+            ResponseFactory = _ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"content\": \"ok\", \"citations\": null}",
+                    System.Text.Encoding.UTF8,
+                    "application/json")
+            }
+        };
+        var httpClient = new HttpClient(handler);
+        var options = Microsoft.Extensions.Options.Options.Create(new AiServiceOptions
+        {
+            BaseUrl = "http://127.0.0.1:8000",
+            ConsultationEndpoint = "/consultation",
+            ServiceToken = "test-token-123"
+        });
+        var service = new AiServiceClient(httpClient, options, NullLogger<AiServiceClient>.Instance);
+
         // Act
-        var result = await service.ConsultLegalAsync("Quy định hợp đồng?", "single_agent");
+        await service.ConsultLegalAsync("Quy định thử việc?", "single_agent");
 
         // Assert
-        result.Should().NotBeNull();
-        result.Content.Should().Contain("[Đơn Agent - Tiêu chuẩn]");
-        result.Content.Should().Contain("Quy định hợp đồng?");
+        handler.CapturedRequest.Should().NotBeNull();
+        handler.CapturedRequest!.Headers.GetValues("X-AI-Service-Token").Should().ContainSingle("test-token-123");
     }
 }
 
@@ -179,6 +206,23 @@ public sealed class DailyCrawlUpdateTaskTests
             }
 
             return Task.FromResult(new Tillegal.Application.Common.Models.AiConsultationResult($"Answer for {prompt} in {workflowMode}"));
+        }
+
+        public async IAsyncEnumerable<Tillegal.Application.Common.Models.AiStreamEvent> ConsultLegalStreamAsync(
+            string prompt,
+            string workflowMode,
+            IReadOnlyList<Tillegal.Application.Common.Models.ConversationHistoryItem>? history = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            if (ShouldThrow)
+            {
+                throw new HttpRequestException("Downstream consultation failure");
+            }
+
+            yield return new Tillegal.Application.Common.Models.AiStreamEvent(
+                "done",
+                System.Text.Json.JsonDocument.Parse(
+                    $$"""{"content":"Answer for {{prompt}} in {{workflowMode}}"}"""));
         }
     }
 

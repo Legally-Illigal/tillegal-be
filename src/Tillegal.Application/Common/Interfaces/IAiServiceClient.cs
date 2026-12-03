@@ -11,4 +11,10 @@ public interface IAiServiceClient
         string workflowMode,
         IReadOnlyList<ConversationHistoryItem>? history = null,
         CancellationToken cancellationToken = default);
+
+    IAsyncEnumerable<AiStreamEvent> ConsultLegalStreamAsync(
+        string prompt,
+        string workflowMode,
+        IReadOnlyList<ConversationHistoryItem>? history = null,
+        CancellationToken cancellationToken = default);
 }
