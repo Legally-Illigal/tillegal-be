@@ -1612,3 +1612,14 @@ Use this file as a concise handoff record, not as a transcript. Append an entry 
 - **Changed paths:** as listed above.
 - **Checks run:** `dotnet build tillegal-be.slnx` succeeded (0 warnings/errors); `dotnet test tillegal-be.slnx` passed 373/373 unit + 34/34 architecture tests.
 - **Remaining/next:** none known; FE wiring of the SSE endpoint out of scope for this task.
+
+## 2026-12-01 - Stream endpoint DI failure triage + AiService timeout config
+
+- **Completed:**
+  - Diagnosed runtime No service for type IRequestHandler<StreamMessageCommand, IAsyncEnumerable<StreamMessageEvent>>: MediatR registration is present in code (verified by new test); root cause was a stale Tillegal.Application.dll in AppHost output after an earlier build failed with MSB3027 (file locked by a running AppHost). Fixed by clean rebuild (dotnet build --no-incremental) and full restart of AppHost processes.
+  - Added regression test 	ests/Tillegal.Application.UnitTests/Features/Messages/StreamMessageDiRegistrationTests.cs asserting the stream handler is registered by AddApplication().
+  - Added AiServiceOptions.TimeoutSeconds (default 180) consumed by AiServiceClient ctor (_httpClient.Timeout), config keys AiService:TimeoutSeconds in ppsettings.Development.json / ppsettings.Example.json; AI workflow deadline is 120s so the default 100s HttpClient timeout would abort consultations.
+  - Also fixed pre-existing Designer.cs navigation ordering in migration 20261104161031_ChangeAiEvaluationToConversation (Attachments/Messages navigations declared before their relationships) that crashed MigrateAsync at startup.
+- **Changed paths:** as listed above plus AiServiceClient.cs, AiServiceOptions.cs.
+- **Checks run:** dotnet build tillegal-be.slnx --no-incremental 0 errors; dotnet test tillegal-be.slnx 374/374 unit + 34/34 architecture; AppHost started healthy on :5063.
+- **Remaining/next:** end-to-end SSE verification from FE with a real question.

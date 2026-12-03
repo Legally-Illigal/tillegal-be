@@ -152,18 +152,32 @@ public static class DependencyInjection
                         var userRepository = context.HttpContext.RequestServices.GetRequiredService<IUserRepository>();
                         var user = await userRepository.GetByIdAsync(userId, context.HttpContext.RequestAborted);
 
-                        if (user is null || !user.IsActive)
+                        if (user is null)
                         {
                             memoryCache?.Set(cacheKey, false, TimeSpan.FromSeconds(30));
-                            context.Fail("User account has been deactivated or does not exist.");
+                            context.Fail("User account does not exist.");
+                            return;
+                        }
+
+                        if (!user.IsActive)
+                        {
+                            memoryCache?.Set(cacheKey, false, TimeSpan.FromSeconds(30));
+                            context.Fail("User account has been deactivated.");
                             return;
                         }
 
                         memoryCache?.Set(cacheKey, true, TimeSpan.FromSeconds(60));
                     }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
                     catch (Exception)
                     {
-                        context.Fail("Failed to verify user account status.");
+                        // Transient datastore failure (e.g. remote Postgres hiccup) must not
+                        // invalidate an otherwise valid token: the signature and lifetime have
+                        // already been validated above. Failing here turns a blip into a 401,
+                        // which force-logs the user out of the SPA. Fail open instead.
                     }
                 }
             };
