@@ -29,3 +29,5 @@ app.MapHealthCheckEndpoints();
 
 await app.ApplyDevelopmentDatabaseChangesAsync();
 await app.RunAsync();
+
+public partial class Program;

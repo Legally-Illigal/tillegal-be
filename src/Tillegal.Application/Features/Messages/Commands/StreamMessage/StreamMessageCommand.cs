@@ -8,5 +8,6 @@ public sealed record StreamMessageCommand(
     string Role,
     string Content,
     Guid? ParentMessageId = null,
-    JsonDocument? Citations = null)
+    JsonDocument? Citations = null,
+    bool IsRetry = false)
     : IRequest<IAsyncEnumerable<StreamMessageEvent>>;

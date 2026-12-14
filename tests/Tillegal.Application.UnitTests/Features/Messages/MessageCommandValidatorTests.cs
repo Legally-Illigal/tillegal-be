@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Tillegal.Application.Features.Messages.Commands.CreateMessage;
+using Tillegal.Application.Features.Messages.Commands.StreamMessage;
 using Tillegal.Application.Features.Messages.Commands.UpdateMessage;
 using Tillegal.Application.Features.Messages.Queries.GetConversationMessages;
 using Tillegal.Application.Features.Messages.Queries.GetMessageById;
@@ -81,6 +82,23 @@ public sealed class MessageCommandValidatorTests
         var result = _createValidator.Validate(command);
         result.IsValid.Should().BeFalse();
         result.Errors.Should().Contain(e => e.PropertyName == nameof(command.Content));
+    }
+
+    [Fact]
+    public void CreateMessage_WhenIsRetryAndContentEmpty_ShouldNotHaveErrors()
+    {
+        var command = new CreateMessageCommand(Guid.CreateVersion7(), "user", string.Empty, IsRetry: true);
+        var result = _createValidator.Validate(command);
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Fact]
+    public void StreamMessage_WhenIsRetryAndContentEmpty_ShouldNotHaveErrors()
+    {
+        var validator = new StreamMessageCommandValidator();
+        var command = new StreamMessageCommand(Guid.CreateVersion7(), "user", string.Empty, IsRetry: true);
+        var result = validator.Validate(command);
+        result.IsValid.Should().BeTrue();
     }
 
     [Fact]

@@ -9,4 +9,5 @@ public sealed record CreateMessageCommand(
     string Role,
     string Content,
     Guid? ParentMessageId = null,
-    JsonDocument? Citations = null) : IRequest<MessageDto>;
+    JsonDocument? Citations = null,
+    bool IsRetry = false) : IRequest<MessageDto>;

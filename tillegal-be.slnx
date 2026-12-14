@@ -10,5 +10,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/Tillegal.Application.UnitTests/Tillegal.Application.UnitTests.csproj" />
     <Project Path="tests/Tillegal.ArchitectureTests/Tillegal.ArchitectureTests.csproj" />
+    <Project Path="tests/Tillegal.IntegrationTests/Tillegal.IntegrationTests.csproj" />
   </Folder>
 </Solution>

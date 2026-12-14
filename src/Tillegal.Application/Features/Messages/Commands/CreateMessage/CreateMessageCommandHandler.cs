@@ -20,44 +20,21 @@ public sealed class CreateMessageCommandHandler(
         CreateMessageCommand request,
         CancellationToken cancellationToken)
     {
-        var userId = currentUserService.UserId
-            ?? throw new UnauthorizedException("User is not authenticated.");
-
-        var isAdmin = string.Equals(currentUserService.Role, "Admin", StringComparison.OrdinalIgnoreCase);
-        if (isAdmin)
-        {
-            throw new ForbiddenAccessException("Admin is not allowed to send messages.");
-        }
-
-        var conversation = await conversationService.GetConversationByIdAsync(
+        await MessageConsultationHelper.ValidateConversationAccessAsync(
+            currentUserService,
+            conversationService,
             request.ConversationId,
             cancellationToken);
 
-        if (conversation is null)
-        {
-            throw new NotFoundException("Conversation", request.ConversationId);
-        }
-
-        if (conversation.UserId != userId)
-        {
-            throw new ForbiddenAccessException("You do not have access to this conversation.");
-        }
-
-        if (request.ParentMessageId.HasValue && request.ParentMessageId.Value != Guid.Empty)
-        {
-            var parentMessage = await messageService.GetMessageByIdAsync(
-                request.ParentMessageId.Value,
-                cancellationToken);
-
-            if (parentMessage is null || parentMessage.ConversationId != request.ConversationId)
-            {
-                throw new NotFoundException("Message", request.ParentMessageId.Value);
-            }
-        }
-
-        var isUserMessage = string.Equals(request.Role, "user", StringComparison.OrdinalIgnoreCase);
+        var isUserMessage = request.IsRetry || string.Equals(request.Role, "user", StringComparison.OrdinalIgnoreCase);
         if (!isUserMessage)
         {
+            await MessageConsultationHelper.ValidateParentMessageAsync(
+                messageService,
+                request.ConversationId,
+                request.ParentMessageId,
+                cancellationToken);
+
             var singleMessage = await messageService.CreateMessageAsync(
                 request.ConversationId,
                 request.Role,
@@ -71,29 +48,21 @@ public sealed class CreateMessageCommandHandler(
             return mapper.Map<MessageDto>(singleMessage);
         }
 
-        var userMessage = await messageService.CreateMessageAsync(
+        var (userMessage, history) = await MessageConsultationHelper.ResolveUserMessageAndHistoryAsync(
+            messageService,
+            unitOfWork,
             request.ConversationId,
             request.Role,
             request.Content,
             request.ParentMessageId,
             request.Citations,
+            request.IsRetry,
             cancellationToken);
 
-        var isLawyer = string.Equals(currentUserService.Role, "Lawyer", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(currentUserService.Role, "Lawer", StringComparison.OrdinalIgnoreCase);
-        var workflowMode = isLawyer ? "multi_agent" : "single_agent";
-
-        var previousMessages = await messageService.GetMessagesByConversationIdAsync(
-            request.ConversationId,
-            cancellationToken);
-
-        var history = previousMessages
-            .TakeLast(10)
-            .Select(m => new ConversationHistoryItem(m.Role, m.Content))
-            .ToList();
+        var workflowMode = MessageConsultationHelper.GetWorkflowMode(currentUserService.Role);
 
         var aiResult = await aiServiceClient.ConsultLegalAsync(
-            request.Content,
+            userMessage.Content,
             workflowMode,
             history,
             cancellationToken);

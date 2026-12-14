@@ -147,7 +147,7 @@ public sealed class CreateMessageCommandHandlerTests
         result.ConversationId.Should().Be(conversationId);
         result.ParentMessageId.Should().Be(userMsg.Id);
         await _aiServiceClient.Received(1).ConsultLegalAsync("Hello legal AI", "single_agent", Arg.Any<IReadOnlyList<ConversationHistoryItem>>(), Arg.Any<CancellationToken>());
-        await _unitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+        await _unitOfWork.Received(2).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -183,7 +183,7 @@ public sealed class CreateMessageCommandHandlerTests
         result.Role.Should().Be("assistant");
         result.Content.Should().Be("Tổng hợp ý kiến các chuyên gia pháp lý...");
         await _aiServiceClient.Received(1).ConsultLegalAsync("Phân tích điều khoản tranh chấp", "multi_agent", Arg.Any<IReadOnlyList<ConversationHistoryItem>>(), Arg.Any<CancellationToken>());
-        await _unitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+        await _unitOfWork.Received(2).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -296,5 +296,74 @@ public sealed class CreateMessageCommandHandlerTests
 
         // Assert
         await act.Should().ThrowAsync<NotFoundException>();
+    }
+
+    [Fact]
+    public async Task Handle_WhenAiFails_ShouldStillPersistUserMessage()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var conversationId = Guid.CreateVersion7();
+        var conversation = Conversation.Create(userId, "My Chat");
+        var userMsg = ConversationMessage.CreateUserMessage(conversationId, "Hello legal AI");
+
+        _currentUserService.UserId.Returns(userId);
+        _currentUserService.Role.Returns("User");
+        _conversationService.GetConversationByIdAsync(conversationId, Arg.Any<CancellationToken>())
+            .Returns(conversation);
+        _messageService.GetMessagesByConversationIdAsync(conversationId, Arg.Any<CancellationToken>())
+            .Returns(new List<ConversationMessage>());
+        _messageService.CreateMessageAsync(conversationId, "user", "Hello legal AI", null, null, Arg.Any<CancellationToken>())
+            .Returns(userMsg);
+        _aiServiceClient.ConsultLegalAsync("Hello legal AI", "single_agent", Arg.Any<IReadOnlyList<ConversationHistoryItem>>(), Arg.Any<CancellationToken>())
+            .Returns<AiConsultationResult>(_ => throw new HttpRequestException("AI unavailable"));
+
+        var command = new CreateMessageCommand(conversationId, "user", "Hello legal AI");
+
+        // Act
+        var act = () => _handler.Handle(command, CancellationToken.None);
+
+        // Assert
+        await act.Should().ThrowAsync<HttpRequestException>();
+        await _unitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Handle_WhenRetry_ShouldReuseExistingUserMessage_AndPersistAssistantReply()
+    {
+        // Arrange
+        var userId = Guid.CreateVersion7();
+        var conversationId = Guid.CreateVersion7();
+        var conversation = Conversation.Create(userId, "My Chat");
+        var existingUserMsg = ConversationMessage.CreateUserMessage(conversationId, "Retry question");
+        var assistantMsg = ConversationMessage.CreateAssistantMessage(conversationId, "Recovered answer", existingUserMsg.Id);
+
+        _currentUserService.UserId.Returns(userId);
+        _currentUserService.Role.Returns("User");
+        _conversationService.GetConversationByIdAsync(conversationId, Arg.Any<CancellationToken>())
+            .Returns(conversation);
+        _messageService.GetMessagesByConversationIdAsync(conversationId, Arg.Any<CancellationToken>())
+            .Returns(new List<ConversationMessage> { existingUserMsg });
+        _aiServiceClient.ConsultLegalAsync("Retry question", "single_agent", Arg.Any<IReadOnlyList<ConversationHistoryItem>>(), Arg.Any<CancellationToken>())
+            .Returns(new AiConsultationResult("Recovered answer", null));
+        _messageService.CreateMessageAsync(conversationId, "assistant", "Recovered answer", existingUserMsg.Id, null, Arg.Any<CancellationToken>())
+            .Returns(assistantMsg);
+
+        var command = new CreateMessageCommand(conversationId, "user", string.Empty, IsRetry: true);
+
+        // Act
+        var result = await _handler.Handle(command, CancellationToken.None);
+
+        // Assert
+        result.Content.Should().Be("Recovered answer");
+        result.ParentMessageId.Should().Be(existingUserMsg.Id);
+        await _messageService.DidNotReceive().CreateMessageAsync(
+            conversationId,
+            "user",
+            Arg.Any<string>(),
+            Arg.Any<Guid?>(),
+            Arg.Any<System.Text.Json.JsonDocument?>(),
+            Arg.Any<CancellationToken>());
+        await _unitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 }

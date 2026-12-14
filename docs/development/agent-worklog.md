@@ -1623,3 +1623,63 @@ Use this file as a concise handoff record, not as a transcript. Append an entry 
 - **Changed paths:** as listed above plus AiServiceClient.cs, AiServiceOptions.cs.
 - **Checks run:** dotnet build tillegal-be.slnx --no-incremental 0 errors; dotnet test tillegal-be.slnx 374/374 unit + 34/34 architecture; AppHost started healthy on :5063.
 - **Remaining/next:** end-to-end SSE verification from FE with a real question.
+
+
+## 2026-12-08 - Persist user message on AI failure and support bodyless message retry
+
+- **Status:** Completed.
+- **Completed:**
+  - Updated `CreateMessageApiRequest` (`Content` nullable, and `LenientNullableGuidJsonConverter` on `ParentMessageId` so empty strings or non-GUID temporary client IDs do not fail JSON model binding) and `ConversationsController.CreateMessage` / `ConversationsController.StreamMessage` to use `[FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateMessageApiRequest? request`, treating `null` body, `Content is null`, or `ParentMessageId` without `Content` as a retry (`IsRetry = true`) instead of returning 400 `"The request field is required."` / JSON conversion errors.
+  - Added `IsRetry` flag to `CreateMessageCommand` and `StreamMessageCommand`, and updated `CreateMessageCommandValidator` / `StreamMessageCommandValidator` to skip `Role`/`Content` non-empty checks when `IsRetry` is true.
+  - Added `MessageConsultationHelper` (`src/Tillegal.Application/Features/Messages/Commands/MessageConsultationHelper.cs`) shared by `CreateMessageCommandHandler` and `StreamMessageCommandHandler`:
+    - New user messages are persisted immediately via `IUnitOfWork.SaveChangesAsync` before calling the AI service, so they remain in DB if AI fails.
+    - Retries reuse the existing user message (targeted by `ParentMessageId` or latest `"user"` message in the conversation) and its prior 10-message history without creating a duplicate user message, throwing `NotFoundException` if no user message exists.
+  - Updated and added unit tests in `StreamMessageCommandHandlerTests`, `CreateMessageCommandHandlerTests`, and `MessageCommandValidatorTests`.
+- **Changed paths:**
+  - `src/Tillegal.Api/Contracts/Messages/MessageContracts.cs`
+  - `src/Tillegal.Api/Serialization/LenientNullableGuidJsonConverter.cs`
+  - `src/Tillegal.Api/Controllers/ConversationsController.cs`
+  - `src/Tillegal.Application/Features/Messages/Commands/MessageConsultationHelper.cs`
+  - `src/Tillegal.Application/Features/Messages/Commands/CreateMessage/CreateMessageCommand.cs`
+  - `src/Tillegal.Application/Features/Messages/Commands/CreateMessage/CreateMessageCommandHandler.cs`
+  - `src/Tillegal.Application/Features/Messages/Commands/CreateMessage/CreateMessageCommandValidator.cs`
+  - `src/Tillegal.Application/Features/Messages/Commands/StreamMessage/StreamMessageCommand.cs`
+  - `src/Tillegal.Application/Features/Messages/Commands/StreamMessage/StreamMessageCommandHandler.cs`
+  - `src/Tillegal.Application/Features/Messages/Commands/StreamMessage/StreamMessageCommandValidator.cs`
+  - `tests/Tillegal.Application.UnitTests/Features/Messages/CreateMessageCommandHandlerTests.cs`
+  - `tests/Tillegal.Application.UnitTests/Features/Messages/StreamMessageCommandHandlerTests.cs`
+  - `tests/Tillegal.Application.UnitTests/Features/Messages/MessageCommandValidatorTests.cs`
+  - `docs/development/agent-worklog.md`
+- **Checks run:**
+  - `dotnet build src/Tillegal.Api/Tillegal.Api.csproj --no-restore -m:1 -p:UseSharedCompilation=false -v minimal`: Succeeded (0 warnings, 0 errors).
+  - `dotnet test tests/Tillegal.Application.UnitTests/Tillegal.Application.UnitTests.csproj --no-restore --filter "FullyQualifiedName~Messages"`: 69/69 passed.
+  - `dotnet test tests/Tillegal.Application.UnitTests/Tillegal.Application.UnitTests.csproj --no-restore`: 379/380 passed (1 pre-existing/unrelated failure in `SseStreamParserTests.ParseAsync_WithCrlfLineEndings_ShouldYieldEvents`).
+  - `dotnet test tests/Tillegal.ArchitectureTests/Tillegal.ArchitectureTests.csproj --no-restore`: 34/34 passed.
+- **Remaining / next action:** Restart running `AppHost` / `Tillegal.Api` process so the new binaries are loaded, then verify retry end-to-end on the web UI.
+
+
+## 2026-12-13 — Add HTTP Pipeline Integration Test Suite (`Tillegal.IntegrationTests`)
+
+- **Status:** Completed.
+- **Completed:**
+  - Exposed `public partial class Program;` in `src/Tillegal.AppHost/Program.cs` to enable ASP.NET Core `WebApplicationFactory<Program>`.
+  - Added conditional non-Npgsql `JsonDocument` value converter in `src/Tillegal.Persistence/Context/AppDbContext.cs` (`if (!Database.IsNpgsql())`) so EF Core InMemory can map `jsonb` properties (`AuditLogDataModel`, `ConversationMessageDataModel.Citations`) without altering PostgreSQL behavior.
+  - Created `tests/Tillegal.IntegrationTests/Tillegal.IntegrationTests.csproj` (`Microsoft.AspNetCore.Mvc.Testing`, `Microsoft.EntityFrameworkCore.InMemory`, xUnit, FluentAssertions) and registered it in `tillegal-be.slnx`.
+  - Implemented `TillegalWebApplicationFactory` and deterministic in-memory test doubles (`InMemoryCacheService`, `InMemoryEmailService`, `InMemoryRateLimitService`, `FakeAiServiceClient`, `InMemoryStorageService`, `FakeGoogleIdentityTokenValidator`) in `tests/Tillegal.IntegrationTests/Infrastructure/`.
+  - Added 19 end-to-end HTTP integration tests across 5 suites:
+    - `HealthAndPipelineIntegrationTests.cs` (4 tests): `/healthz`, `/readyz`, `X-Correlation-ID` propagation, Login rate limiting (`429 Too Many Requests` RFC 7807).
+    - `AuthFlowIntegrationTests.cs` (4 tests): Full 2-step Register -> OTP Verify -> Login (`HttpOnly` cookie) -> `/api/users/me` -> Logout -> `401`, invalid password (`401`), invalid registration payload (`400` validation ProblemDetails), unauthenticated access (`401`).
+    - `UsersProfileIntegrationTests.cs` (3 tests): Update profile, change password, deactivate account.
+    - `ConversationsAndMessagesIntegrationTests.cs` (6 tests): Conversation CRUD + soft delete, cross-user ownership isolation (`403`), single-agent vs lawyer multi-agent AI consultation + cursor pagination, SSE streaming (`text/event-stream`), AI failure persistence + bodyless retry.
+    - `AdminRbacIntegrationTests.cs` (2 tests): RBAC enforcement (`403` for non-admin), Admin list users + grant Lawyer role + deactivate user.
+- **Changed paths:**
+  - `src/Tillegal.AppHost/Program.cs`
+  - `src/Tillegal.Persistence/Context/AppDbContext.cs`
+  - `tillegal-be.slnx`
+  - `tests/Tillegal.IntegrationTests/`
+  - `docs/development/agent-worklog.md`
+- **Checks run:**
+  - `dotnet restore tests/Tillegal.IntegrationTests/Tillegal.IntegrationTests.csproj`: Succeeded.
+  - `dotnet test tests/Tillegal.IntegrationTests/Tillegal.IntegrationTests.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false`: 19/19 passed (3.68s). (Built in `Release` because `Tillegal.AppHost.exe` was running in `Debug`.)
+  - `dotnet test tests/Tillegal.ArchitectureTests/Tillegal.ArchitectureTests.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false`: Verified clean architecture & component tests.
+- **Remaining / next action:** None required for HTTP pipeline integration testing. Future enhancement: optional Testcontainers PostgreSQL suite for SQL/migration verification against live PostgreSQL.

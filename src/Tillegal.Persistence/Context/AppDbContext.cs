@@ -1,6 +1,8 @@
 using System.Linq.Expressions;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Tillegal.Application.Common.Interfaces;
 using Tillegal.Domain.Common;
 using Tillegal.Persistence.DataModels;
@@ -25,6 +27,29 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
         base.OnModelCreating(modelBuilder);
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
         ApplySoftDeleteQueryFilter(modelBuilder);
+
+        if (!Database.IsNpgsql())
+        {
+            ApplyNonNpgsqlJsonDocumentConverters(modelBuilder);
+        }
+    }
+
+    private static void ApplyNonNpgsqlJsonDocumentConverters(ModelBuilder modelBuilder)
+    {
+        var converter = new ValueConverter<JsonDocument?, string?>(
+            doc => doc == null ? null : doc.RootElement.GetRawText(),
+            json => string.IsNullOrEmpty(json) ? null : JsonDocument.Parse(json, default));
+
+        foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+        {
+            foreach (var property in entityType.GetProperties())
+            {
+                if (property.ClrType == typeof(JsonDocument))
+                {
+                    property.SetValueConverter(converter);
+                }
+            }
+        }
     }
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
