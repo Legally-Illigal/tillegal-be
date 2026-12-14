@@ -185,7 +185,7 @@ public sealed class StreamMessageCommandHandlerTests
             userMsg.Id,
             Arg.Any<JsonDocument?>(),
             Arg.Any<CancellationToken>());
-        await _unitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+        await _unitOfWork.Received(2).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -230,11 +230,11 @@ public sealed class StreamMessageCommandHandlerTests
             "multi_agent",
             Arg.Any<IReadOnlyList<ConversationHistoryItem>>(),
             Arg.Any<CancellationToken>());
-        await _unitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+        await _unitOfWork.Received(2).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
-    public async Task Handle_WhenErrorEventReceivedBeforeDone_ShouldYieldError_AndPersistNothing()
+    public async Task Handle_WhenErrorEventReceivedBeforeDone_ShouldYieldError_AndPersistOnlyUserMessage()
     {
         // Arrange
         var conversationId = Guid.CreateVersion7();
@@ -268,11 +268,11 @@ public sealed class StreamMessageCommandHandlerTests
             Arg.Any<Guid?>(),
             Arg.Any<JsonDocument?>(),
             Arg.Any<CancellationToken>());
-        await _unitOfWork.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
+        await _unitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
-    public async Task Handle_WhenAiClientThrowsBeforeDone_ShouldYieldErrorEvent_AndPersistNothing()
+    public async Task Handle_WhenAiClientThrowsBeforeDone_ShouldYieldErrorEvent_AndPersistOnlyUserMessage()
     {
         // Arrange
         var conversationId = Guid.CreateVersion7();
@@ -299,7 +299,83 @@ public sealed class StreamMessageCommandHandlerTests
         events.Should().ContainSingle(e => e.EventType == "error");
         events[^1].Data!.RootElement.GetProperty("schema_version").GetString()
             .Should().Be("consultation-error-v1");
-        await _unitOfWork.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
+        await _messageService.DidNotReceive().CreateMessageAsync(
+            conversationId,
+            "assistant",
+            Arg.Any<string>(),
+            Arg.Any<Guid?>(),
+            Arg.Any<JsonDocument?>(),
+            Arg.Any<CancellationToken>());
+        await _unitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Handle_WhenRetryWithLatestUserMessage_ShouldReusePersistedUserMessage_AndStreamAssistantReply()
+    {
+        // Arrange
+        var conversationId = Guid.CreateVersion7();
+        var userId = SetupAuthenticatedUser("User");
+        _conversationService.GetConversationByIdAsync(conversationId, Arg.Any<CancellationToken>())
+            .Returns(Conversation.Create(userId, "My Chat"));
+
+        var priorMsg = ConversationMessage.CreateUserMessage(conversationId, "Previous question");
+        var failedUserMsg = ConversationMessage.CreateUserMessage(conversationId, "Retry this question");
+        var assistantMsg = ConversationMessage.CreateAssistantMessage(conversationId, "Recovered answer", failedUserMsg.Id);
+
+        _messageService.GetMessagesByConversationIdAsync(conversationId, Arg.Any<CancellationToken>())
+            .Returns(new List<ConversationMessage> { priorMsg, failedUserMsg });
+
+        _aiServiceClient.ConsultLegalStreamAsync(
+                "Retry this question",
+                "single_agent",
+                Arg.Is<IReadOnlyList<ConversationHistoryItem>>(h =>
+                    h.Count == 1 && h[0].Content == "Previous question"),
+                Arg.Any<CancellationToken>())
+            .Returns(StreamEvents(
+                new AiStreamEvent("done", JsonDocument.Parse("""{"content":"Recovered answer"}"""))));
+
+        _messageService.CreateMessageAsync(
+                conversationId,
+                "assistant",
+                "Recovered answer",
+                failedUserMsg.Id,
+                Arg.Any<JsonDocument?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(assistantMsg);
+
+        var command = new StreamMessageCommand(conversationId, "user", string.Empty, IsRetry: true);
+
+        // Act
+        var events = await CollectAsync(await _handler.Handle(command, CancellationToken.None));
+
+        // Assert
+        events.Should().ContainSingle(e => e.EventType == "done");
+        events[^1].Data!.RootElement.GetProperty("assistantMessageId").GetString().Should().Be(assistantMsg.Id.ToString());
+        await _messageService.DidNotReceive().CreateMessageAsync(
+            conversationId,
+            "user",
+            Arg.Any<string>(),
+            Arg.Any<Guid?>(),
+            Arg.Any<JsonDocument?>(),
+            Arg.Any<CancellationToken>());
+        await _unitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Handle_WhenRetryAndNoUserMessageExists_ShouldThrowNotFoundException()
+    {
+        // Arrange
+        var conversationId = Guid.CreateVersion7();
+        var userId = SetupAuthenticatedUser("User");
+        SetupConversation(userId, conversationId);
+
+        var command = new StreamMessageCommand(conversationId, "user", string.Empty, IsRetry: true);
+
+        // Act
+        var act = () => _handler.Handle(command, CancellationToken.None);
+
+        // Assert
+        await act.Should().ThrowAsync<NotFoundException>();
     }
 
     private static async IAsyncEnumerable<AiStreamEvent> StreamEvents(params AiStreamEvent[] events)

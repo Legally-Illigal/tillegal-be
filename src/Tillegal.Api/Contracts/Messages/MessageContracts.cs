@@ -1,12 +1,13 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Tillegal.Api.Serialization;
 
 namespace Tillegal.Api.Contracts.Messages;
 
 public sealed record CreateMessageApiRequest(
     string? Role,
-    string Content,
-    Guid? ParentMessageId = null,
+    string? Content = null,
+    [property: JsonConverter(typeof(LenientNullableGuidJsonConverter))] Guid? ParentMessageId = null,
     JsonDocument? Citations = null);
 
 public sealed record UpdateMessageApiRequest(

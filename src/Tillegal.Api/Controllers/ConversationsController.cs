@@ -3,6 +3,7 @@ using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Tillegal.Api.Contracts.AiEvaluations;
 using Tillegal.Api.Contracts.Attachments;
 using Tillegal.Api.Contracts.Conversations;
@@ -116,16 +117,18 @@ public sealed class ConversationsController(ISender mediator, IMapper mapper)
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> CreateMessage(
         [FromRoute] Guid conversationId,
-        [FromBody] CreateMessageApiRequest request,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateMessageApiRequest? request,
         CancellationToken cancellationToken)
     {
-        var role = string.IsNullOrWhiteSpace(request.Role) ? "user" : request.Role;
+        var isRetry = IsRetryRequest(request);
+        var role = string.IsNullOrWhiteSpace(request?.Role) ? "user" : request.Role;
         var command = new CreateMessageCommand(
             conversationId,
             role,
-            request.Content,
-            request.ParentMessageId,
-            request.Citations);
+            request?.Content ?? string.Empty,
+            request?.ParentMessageId,
+            request?.Citations,
+            isRetry);
 
         var result = await Mediator.Send(command, cancellationToken);
         var response = Mapper.Map<MessageApiResponse>(result);
@@ -144,16 +147,18 @@ public sealed class ConversationsController(ISender mediator, IMapper mapper)
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> StreamMessage(
         [FromRoute] Guid conversationId,
-        [FromBody] CreateMessageApiRequest request,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateMessageApiRequest? request,
         CancellationToken cancellationToken)
     {
-        var role = string.IsNullOrWhiteSpace(request.Role) ? "user" : request.Role;
+        var isRetry = IsRetryRequest(request);
+        var role = string.IsNullOrWhiteSpace(request?.Role) ? "user" : request.Role;
         var command = new StreamMessageCommand(
             conversationId,
             role,
-            request.Content,
-            request.ParentMessageId,
-            request.Citations);
+            request?.Content ?? string.Empty,
+            request?.ParentMessageId,
+            request?.Citations,
+            isRetry);
 
         // Validation, authorization and ownership checks run eagerly here so that
         // failures surface as normal ProblemDetails responses before the SSE stream starts.
@@ -437,4 +442,9 @@ public sealed class ConversationsController(ISender mediator, IMapper mapper)
 
         return NoContent();
     }
+
+    private static bool IsRetryRequest(CreateMessageApiRequest? request)
+        => request is null
+        || request.Content is null
+        || (string.IsNullOrWhiteSpace(request.Content) && request.ParentMessageId.HasValue);
 }

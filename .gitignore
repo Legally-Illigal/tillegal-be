@@ -85,3 +85,6 @@ publish/
 *.VisualState.xml
 TestResult.xml
 nunit-*.xml
+
+
+tests/Tillegal.IntegrationTests

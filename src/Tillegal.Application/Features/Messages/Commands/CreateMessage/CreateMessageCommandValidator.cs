@@ -14,11 +14,13 @@ public sealed class CreateMessageCommandValidator : AbstractValidator<CreateMess
             .NotEmpty()
             .WithMessage("Role cannot be empty.")
             .Must(role => role is not null && role.Trim().ToLowerInvariant() is "user" or "assistant" or "system")
-            .WithMessage("Role must be 'user', 'assistant', or 'system'.");
+            .WithMessage("Role must be 'user', 'assistant', or 'system'.")
+            .When(x => !x.IsRetry);
 
         RuleFor(x => x.Content)
             .NotEmpty()
-            .WithMessage("Content cannot be empty.");
+            .WithMessage("Content cannot be empty.")
+            .When(x => !x.IsRetry);
 
         RuleFor(x => x.ParentMessageId)
             .Must(id => !id.HasValue || id.Value != Guid.Empty)
