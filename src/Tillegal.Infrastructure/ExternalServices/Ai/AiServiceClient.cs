@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
@@ -112,6 +113,8 @@ public sealed class AiServiceClient : IAiServiceClient
             requestUrl,
             workflowMode);
 
+        var streamStopwatch = Stopwatch.StartNew();
+
         var payload = new ConsultationPayload(
             Prompt: prompt,
             WorkflowMode: workflowMode,
@@ -131,19 +134,40 @@ public sealed class AiServiceClient : IAiServiceClient
         if (!response.IsSuccessStatusCode)
         {
             _logger.LogWarning(
-                "AI Service streaming consultation failed with status code {StatusCode}",
-                (int)response.StatusCode);
+                "AI Service streaming consultation failed with status code {StatusCode} after {ElapsedMilliseconds} ms",
+                (int)response.StatusCode,
+                streamStopwatch.ElapsedMilliseconds);
             throw new HttpRequestException(
                 $"AI Service streaming consultation failed with status code {(int)response.StatusCode}.");
         }
 
+        _logger.LogInformation(
+            "AI Service streaming consultation response headers received after {ElapsedMilliseconds} ms (workflow mode {WorkflowMode})",
+            streamStopwatch.ElapsedMilliseconds,
+            workflowMode);
+
         using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var reader = new StreamReader(stream);
 
+        var eventCount = 0;
         await foreach (var sseEvent in SseStreamParser.ParseAsync(reader, cancellationToken))
         {
+            eventCount++;
+            if (eventCount == 1)
+            {
+                _logger.LogInformation(
+                    "AI Service streaming consultation first event received after {ElapsedMilliseconds} ms",
+                    streamStopwatch.ElapsedMilliseconds);
+            }
+
             yield return sseEvent;
         }
+
+        _logger.LogInformation(
+            "AI Service streaming consultation finished after {ElapsedMilliseconds} ms with {EventCount} events (workflow mode {WorkflowMode})",
+            streamStopwatch.ElapsedMilliseconds,
+            eventCount,
+            workflowMode);
     }
 
     private sealed record CrawlPayload(

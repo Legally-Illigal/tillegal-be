@@ -1683,3 +1683,22 @@ Use this file as a concise handoff record, not as a transcript. Append an entry 
   - `dotnet test tests/Tillegal.IntegrationTests/Tillegal.IntegrationTests.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false`: 19/19 passed (3.68s). (Built in `Release` because `Tillegal.AppHost.exe` was running in `Debug`.)
   - `dotnet test tests/Tillegal.ArchitectureTests/Tillegal.ArchitectureTests.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false`: Verified clean architecture & component tests.
 - **Remaining / next action:** None required for HTTP pipeline integration testing. Future enhancement: optional Testcontainers PostgreSQL suite for SQL/migration verification against live PostgreSQL.
+
+## 2026-12-15 - Add latency diagnostics logging for the AI chat consultation stream
+
+- **Status:** Completed (diagnostics; no behavior change to the consultation flow).
+- **Completed:**
+  - `StreamMessageCommandHandler`: injected `ILogger<StreamMessageCommandHandler>`; the streaming enumerator now logs stream start (conversation, user message, workflow mode, history count, prompt length), each relayed AI event type with stage and elapsed ms (meta at Debug), stream end without `done`, AI error events (previously swallowed silently), exceptions (previously swallowed silently), and completion with total elapsed plus assistant-message persist duration.
+  - `AiServiceClient.ConsultLegalStreamAsync`: added Stopwatch-based logging for response-headers latency, first SSE event latency, failure status codes with elapsed, and total stream duration with event count. Isolates AI-service latency from BE relay/persist latency.
+  - Updated `StreamMessageCommandHandlerTests` to construct the handler with `NullLogger<StreamMessageCommandHandler>.Instance`.
+- **Changed paths:**
+  - `src/Tillegal.Application/Features/Messages/Commands/StreamMessage/StreamMessageCommandHandler.cs`
+  - `src/Tillegal.Infrastructure/ExternalServices/Ai/AiServiceClient.cs`
+  - `tests/Tillegal.Application.UnitTests/Features/Messages/StreamMessageCommandHandlerTests.cs`
+  - `docs/development/agent-worklog.md`
+- **Checks run:**
+  - `dotnet build src/Tillegal.AppHost/Tillegal.AppHost.csproj`: 0 errors, 0 warnings (after stopping the running AppHost that locked Debug DLLs).
+  - `dotnet test tests/Tillegal.Application.UnitTests`: 380/380 passed.
+  - `dotnet test tests/Tillegal.ArchitectureTests`: 34/34 passed.
+  - `dotnet test tests/Tillegal.IntegrationTests`: 19/19 passed.
+- **Remaining / next action:** None. Companion AI-service stage-timing logging (file sink + per-stage waterfall) lives in the `tillegal-ai` repository; analyze captured traces there when investigating consultation latency.

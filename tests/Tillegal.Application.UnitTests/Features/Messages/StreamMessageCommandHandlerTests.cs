@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Tillegal.Application.Common.Exceptions;
 using Tillegal.Application.Common.Interfaces;
@@ -27,7 +28,8 @@ public sealed class StreamMessageCommandHandlerTests
             _conversationService,
             _messageService,
             _aiServiceClient,
-            _unitOfWork);
+            _unitOfWork,
+            NullLogger<StreamMessageCommandHandler>.Instance);
     }
 
     private static async Task<List<StreamMessageEvent>> CollectAsync(IAsyncEnumerable<StreamMessageEvent> events)
