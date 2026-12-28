@@ -266,9 +266,7 @@ public sealed class StreamMessageCommandHandler(
                 "assistant",
                 content,
                 userMessage.Id,
-                _citations is { } citationsElement
-                    ? JsonDocument.Parse(citationsElement.GetRawText())
-                    : null,
+                PersistedCitations(_citations),
                 cancellationToken);
 
             await unitOfWork.SaveChangesAsync(cancellationToken);
@@ -284,6 +282,27 @@ public sealed class StreamMessageCommandHandler(
             return new StreamMessageEvent(
                 DoneEventType,
                 WithStreamMetadata(doneData, assistantMessage.Id, conversationId));
+        }
+
+        // AI streams {"citations": [...]} as the event data; persist the bare array
+        // so API consumers read message citations directly instead of the wrapper.
+        private static JsonDocument? PersistedCitations(JsonElement? citations)
+        {
+            if (citations is not { } element)
+            {
+                return null;
+            }
+
+            if (
+                element.ValueKind == JsonValueKind.Object
+                && element.TryGetProperty("citations", out var inner)
+                && inner.ValueKind == JsonValueKind.Array
+            )
+            {
+                return JsonDocument.Parse(inner.GetRawText());
+            }
+
+            return JsonDocument.Parse(element.GetRawText());
         }
 
         private static string ExtractContent(JsonDocument? doneData)
