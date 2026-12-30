@@ -1683,3 +1683,45 @@ Use this file as a concise handoff record, not as a transcript. Append an entry 
   - `dotnet test tests/Tillegal.IntegrationTests/Tillegal.IntegrationTests.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false`: 19/19 passed (3.68s). (Built in `Release` because `Tillegal.AppHost.exe` was running in `Debug`.)
   - `dotnet test tests/Tillegal.ArchitectureTests/Tillegal.ArchitectureTests.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false`: Verified clean architecture & component tests.
 - **Remaining / next action:** None required for HTTP pipeline integration testing. Future enhancement: optional Testcontainers PostgreSQL suite for SQL/migration verification against live PostgreSQL.
+
+## 2026-12-15 - Add latency diagnostics logging for the AI chat consultation stream
+
+- **Status:** Completed (diagnostics; no behavior change to the consultation flow).
+- **Completed:**
+  - `StreamMessageCommandHandler`: injected `ILogger<StreamMessageCommandHandler>`; the streaming enumerator now logs stream start (conversation, user message, workflow mode, history count, prompt length), each relayed AI event type with stage and elapsed ms (meta at Debug), stream end without `done`, AI error events (previously swallowed silently), exceptions (previously swallowed silently), and completion with total elapsed plus assistant-message persist duration.
+  - `AiServiceClient.ConsultLegalStreamAsync`: added Stopwatch-based logging for response-headers latency, first SSE event latency, failure status codes with elapsed, and total stream duration with event count. Isolates AI-service latency from BE relay/persist latency.
+  - Updated `StreamMessageCommandHandlerTests` to construct the handler with `NullLogger<StreamMessageCommandHandler>.Instance`.
+- **Changed paths:**
+  - `src/Tillegal.Application/Features/Messages/Commands/StreamMessage/StreamMessageCommandHandler.cs`
+  - `src/Tillegal.Infrastructure/ExternalServices/Ai/AiServiceClient.cs`
+  - `tests/Tillegal.Application.UnitTests/Features/Messages/StreamMessageCommandHandlerTests.cs`
+  - `docs/development/agent-worklog.md`
+- **Checks run:**
+  - `dotnet build src/Tillegal.AppHost/Tillegal.AppHost.csproj`: 0 errors, 0 warnings (after stopping the running AppHost that locked Debug DLLs).
+  - `dotnet test tests/Tillegal.Application.UnitTests`: 380/380 passed.
+  - `dotnet test tests/Tillegal.ArchitectureTests`: 34/34 passed.
+  - `dotnet test tests/Tillegal.IntegrationTests`: 19/19 passed.
+- **Remaining / next action:** None. Companion AI-service stage-timing logging (file sink + per-stage waterfall) lives in the `tillegal-ai` repository; analyze captured traces there when investigating consultation latency.
+
+## 2026-12-27 " Fix assistant message citations persisted with extra wrapper
+
+- **Status:** Completed for this task.
+- **Problem:** Assistant messages reloaded from the API lost citedText (full quoted legal text) in the FE citation drawer. Root cause: StreamMessageCommandHandler persisted the raw AI citations SSE event data, so the Citations JSON column stored {"citations": [...]} (wrapper object) instead of the bare array; FE 
+ormalizeMessage only accepts arrays and fell back to parsing the "Nguồn tham khảo" text block, which has no citedText.
+- **Completed:**
+  - Added PersistedCitations helper in StreamMessageCommandHandler: unwraps the { "citations": [...] } event envelope and persists the bare array (still tolerates non-wrapped payloads).
+  - FE (	illegal-fe, branch chore/stream-timing-diagnostics, uncommitted): 
+ormalizeMessage in src/features/chat/api/chat-api.ts now unwraps a { citations: [...] } object so existing DB rows also render full cited text; added regression test in src/features/chat/chat.test.tsx.
+  - BE fix repairs future messages; the FE unwrap repairs already-stored messages, so no data migration is needed.
+- **Changed paths:**
+  - src/Tillegal.Application/Features/Messages/Commands/StreamMessage/StreamMessageCommandHandler.cs
+  - docs/development/agent-worklog.md
+- **Checks run:**
+  - dotnet build src/Tillegal.Application: 0 errors, 0 warnings.
+  - dotnet test tests/Tillegal.Application.UnitTests: 380/380 passed.
+  - dotnet test tests/Tillegal.IntegrationTests: 19/19 passed.
+  - dotnet test tests/Tillegal.ArchitectureTests: 34/34 passed.
+  - FE: 
+px vitest run src/features/chat/chat.test.tsx: 45/45 passed; 
+px tsc -b: clean.
+- **Remaining / next action:** BE changes uncommitted on chore/stream-latency-diagnostics (awaiting user decision); FE changes uncommitted on chore/stream-timing-diagnostics. BE running instance was restarted to pick up the rebuilt Application assembly.

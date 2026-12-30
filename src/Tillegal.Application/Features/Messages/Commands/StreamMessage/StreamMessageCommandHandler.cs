@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
 using MediatR;
+using Microsoft.Extensions.Logging;
 using Tillegal.Application.Common.Exceptions;
 using Tillegal.Application.Common.Interfaces;
 using Tillegal.Application.Common.Models;
@@ -12,7 +14,8 @@ public sealed class StreamMessageCommandHandler(
     IConversationService conversationService,
     IConversationMessageService messageService,
     IAiServiceClient aiServiceClient,
-    IUnitOfWork unitOfWork) : IRequestHandler<
+    IUnitOfWork unitOfWork,
+    ILogger<StreamMessageCommandHandler> logger) : IRequestHandler<
         StreamMessageCommand,
         IAsyncEnumerable<StreamMessageEvent>>
 {
@@ -65,6 +68,7 @@ public sealed class StreamMessageCommandHandler(
             aiServiceClient,
             messageService,
             unitOfWork,
+            logger,
             request.ConversationId,
             userMessage,
             userMessage.Content,
@@ -101,6 +105,7 @@ public sealed class StreamMessageCommandHandler(
         IAiServiceClient aiServiceClient,
         IConversationMessageService messageService,
         IUnitOfWork unitOfWork,
+        ILogger<StreamMessageCommandHandler> logger,
         Guid conversationId,
         Domain.Entities.ConversationMessage userMessage,
         string prompt,
@@ -111,6 +116,8 @@ public sealed class StreamMessageCommandHandler(
         private const string CitationsEventType = "citations";
         private const string DoneEventType = "done";
         private const string ErrorEventType = "error";
+
+        private readonly Stopwatch _stopwatch = Stopwatch.StartNew();
 
         private IAsyncEnumerator<AiStreamEvent>? _source;
         private JsonElement? _citations;
@@ -131,6 +138,13 @@ public sealed class StreamMessageCommandHandler(
 
             if (_source is null)
             {
+                logger.LogInformation(
+                    "AI consultation stream starting for conversation {ConversationId}, user message {UserMessageId}, workflow mode {WorkflowMode}, history turns {HistoryCount}, prompt length {PromptLength}",
+                    conversationId,
+                    userMessage.Id,
+                    workflowMode,
+                    history.Count,
+                    prompt.Length);
                 _source = aiServiceClient
                     .ConsultLegalStreamAsync(prompt, workflowMode, history, cancellationToken)
                     .GetAsyncEnumerator(cancellationToken);
@@ -141,6 +155,10 @@ public sealed class StreamMessageCommandHandler(
                 if (!await _source.MoveNextAsync())
                 {
                     // The stream ended without a done event; nothing is persisted.
+                    logger.LogWarning(
+                        "AI consultation stream ended without a done event after {ElapsedMilliseconds} ms for conversation {ConversationId}",
+                        _stopwatch.ElapsedMilliseconds,
+                        conversationId);
                     return Complete(BuildErrorEvent(
                         new InvalidOperationException("AI service stream ended without a done event.")));
                 }
@@ -154,6 +172,11 @@ public sealed class StreamMessageCommandHandler(
                 if (string.Equals(aiEvent.EventType, ErrorEventType, StringComparison.OrdinalIgnoreCase))
                 {
                     // Error reported by the AI service before anything is persisted.
+                    logger.LogWarning(
+                        "AI consultation stream reported an error event after {ElapsedMilliseconds} ms for conversation {ConversationId}: {Payload}",
+                        _stopwatch.ElapsedMilliseconds,
+                        conversationId,
+                        aiEvent.Data?.RootElement.ToString());
                     return Complete(new StreamMessageEvent(aiEvent.EventType, aiEvent.Data));
                 }
 
@@ -167,6 +190,7 @@ public sealed class StreamMessageCommandHandler(
                     }
                 }
 
+                LogRelayedEvent(aiEvent);
                 return ContinueWith(new StreamMessageEvent(aiEvent.EventType, aiEvent.Data));
             }
             catch (OperationCanceledException)
@@ -176,8 +200,47 @@ public sealed class StreamMessageCommandHandler(
             }
             catch (Exception ex)
             {
+                logger.LogError(
+                    ex,
+                    "AI consultation stream failed after {ElapsedMilliseconds} ms for conversation {ConversationId}",
+                    _stopwatch.ElapsedMilliseconds,
+                    conversationId);
                 return Complete(BuildErrorEvent(ex));
             }
+        }
+
+        private void LogRelayedEvent(AiStreamEvent aiEvent)
+        {
+            var stage = ExtractStage(aiEvent);
+            if (string.Equals(aiEvent.EventType, "meta", StringComparison.OrdinalIgnoreCase))
+            {
+                logger.LogDebug(
+                    "AI consultation stream {EventType} after {ElapsedMilliseconds} ms for conversation {ConversationId}",
+                    aiEvent.EventType,
+                    _stopwatch.ElapsedMilliseconds,
+                    conversationId);
+                return;
+            }
+
+            logger.LogInformation(
+                "AI consultation stream {EventType}{StageDetail} after {ElapsedMilliseconds} ms for conversation {ConversationId}",
+                aiEvent.EventType,
+                string.IsNullOrEmpty(stage) ? string.Empty : $" ({stage})",
+                _stopwatch.ElapsedMilliseconds,
+                conversationId);
+        }
+
+        private static string? ExtractStage(AiStreamEvent aiEvent)
+        {
+            if (aiEvent.Data is not null
+                && aiEvent.Data.RootElement.ValueKind == JsonValueKind.Object
+                && aiEvent.Data.RootElement.TryGetProperty("stage", out var stageElement)
+                && stageElement.ValueKind == JsonValueKind.String)
+            {
+                return stageElement.GetString();
+            }
+
+            return null;
         }
 
         private bool Complete(StreamMessageEvent streamEvent)
@@ -196,22 +259,50 @@ public sealed class StreamMessageCommandHandler(
         private async Task<StreamMessageEvent> PersistAndBuildFinalEventAsync(JsonDocument? doneData)
         {
             var content = ExtractContent(doneData);
+            var persistStopwatch = Stopwatch.StartNew();
 
             var assistantMessage = await messageService.CreateMessageAsync(
                 conversationId,
                 "assistant",
                 content,
                 userMessage.Id,
-                _citations is { } citationsElement
-                    ? JsonDocument.Parse(citationsElement.GetRawText())
-                    : null,
+                PersistedCitations(_citations),
                 cancellationToken);
 
             await unitOfWork.SaveChangesAsync(cancellationToken);
+            persistStopwatch.Stop();
+
+            logger.LogInformation(
+                "AI consultation stream completed after {TotalElapsedMilliseconds} ms (assistant message persisted in {PersistElapsedMilliseconds} ms) for conversation {ConversationId}, assistant message {AssistantMessageId}",
+                _stopwatch.ElapsedMilliseconds,
+                persistStopwatch.ElapsedMilliseconds,
+                conversationId,
+                assistantMessage.Id);
 
             return new StreamMessageEvent(
                 DoneEventType,
                 WithStreamMetadata(doneData, assistantMessage.Id, conversationId));
+        }
+
+        // AI streams {"citations": [...]} as the event data; persist the bare array
+        // so API consumers read message citations directly instead of the wrapper.
+        private static JsonDocument? PersistedCitations(JsonElement? citations)
+        {
+            if (citations is not { } element)
+            {
+                return null;
+            }
+
+            if (
+                element.ValueKind == JsonValueKind.Object
+                && element.TryGetProperty("citations", out var inner)
+                && inner.ValueKind == JsonValueKind.Array
+            )
+            {
+                return JsonDocument.Parse(inner.GetRawText());
+            }
+
+            return JsonDocument.Parse(element.GetRawText());
         }
 
         private static string ExtractContent(JsonDocument? doneData)
