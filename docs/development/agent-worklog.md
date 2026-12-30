@@ -1725,3 +1725,15 @@ ormalizeMessage in src/features/chat/api/chat-api.ts now unwraps a { citations: 
 px vitest run src/features/chat/chat.test.tsx: 45/45 passed; 
 px tsc -b: clean.
 - **Remaining / next action:** BE changes uncommitted on chore/stream-latency-diagnostics (awaiting user decision); FE changes uncommitted on chore/stream-timing-diagnostics. BE running instance was restarted to pick up the rebuilt Application assembly.
+
+## 2026-12-30 Final close-out: README prerequisites
+
+- **Status:** Completed.
+- **Completed:** Added a Prerequisites section to README.md (.NET 10 SDK, PostgreSQL, appsettings copy + env values) as part of the project close-out documentation pass. Docs-only change; no source or test files touched.
+- **Changed paths:**
+  - README.md
+  - docs/development/agent-worklog.md
+- **Checks run:**
+  - dotnet format tillegal-be.slnx --verify-no-changes: exit 0, report empty (formatting clean).
+  - No build/test run: no code changes in this pass.
+- **Remaining / next action:** None. Project close-out.

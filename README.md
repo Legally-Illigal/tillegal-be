@@ -4,6 +4,14 @@ Tillegal - Hệ thống Backend (Clean Architecture + DDD) trên nền tảng **
 
 ---
 
+## 0. Yêu cầu (Prerequisites)
+
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+- PostgreSQL (chuỗi kết nối cấu hình qua appsettings)
+- Cấu hình: copy `src/Tillegal.AppHost/appsettings.Example.json` → `appsettings.Development.json` rồi điền các giá trị môi trường (connection strings, Supabase Storage, mail, Redis...).
+
+---
+
 ## 1. Cấu trúc Giải pháp (Solution Structure)
 
 ```text
